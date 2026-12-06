@@ -31,6 +31,8 @@
 <input id="interval" type="number" value="15" min="3">
 
 <button id="btn">Démarrer</button>
+<button id="saveBtn" style="background:#27ae60">Enregistrer les photos (0)</button>
+<button id="clearBtn" style="background:#555">Vider</button>
 <video id="video" playsinline muted autoplay></video>
 <canvas id="canvas" hidden></canvas>
 <div id="log"></div>
@@ -41,6 +43,46 @@ const fields = ["anthropicKey", "model", "tgToken", "tgChat", "prompt", "interva
 
 // Les clés restent dans le navigateur du téléphone (pas dans le code de la page)
 try { fields.forEach(f => { const v = localStorage.getItem("camia_" + f); if (v) $(f).value = v; }); } catch (e) {}
+
+
+// ---- Stockage des photos (IndexedDB) ----
+const dbp = new Promise((res, rej) => {
+  const rq = indexedDB.open("camia", 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore("photos", { autoIncrement: true });
+  rq.onsuccess = () => res(rq.result);
+  rq.onerror = () => rej(rq.error);
+});
+async function tx(mode, fn) {
+  const db = await dbp;
+  return new Promise((res, rej) => {
+    const t = db.transaction("photos", mode), st = t.objectStore("photos");
+    const rq = fn(st);
+    t.oncomplete = () => res(rq && rq.result);
+    t.onerror = () => rej(t.error);
+  });
+}
+async function savePhoto(dataUrl) {
+  const blob = await (await fetch(dataUrl)).blob();
+  await tx("readwrite", st => st.add(blob));
+  await refreshCount();
+}
+async function refreshCount() {
+  try { $("saveBtn").textContent = "Enregistrer les photos (" + await tx("readonly", st => st.count()) + ")"; } catch (e) {}
+}
+async function exportPhotos() {
+  const blobs = await tx("readonly", st => st.getAll());
+  if (!blobs || !blobs.length) { log("Aucune photo à enregistrer."); return; }
+  const files = blobs.map((b, i) => new File([b], "camia_" + String(i + 1).padStart(3, "0") + ".jpg", { type: "image/jpeg" }));
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); log(files.length + " photo(s) envoyée(s) au menu de partage."); }
+    catch (e) { log("Partage annulé."); }
+  } else {
+    log("Partage de fichiers non supporté sur ce navigateur.");
+  }
+}
+$("saveBtn").onclick = exportPhotos;
+$("clearBtn").onclick = async () => { if (confirm("Supprimer toutes les photos gardées dans la page ?")) { await tx("readwrite", st => st.clear()); refreshCount(); } };
+refreshCount();
 
 let running = false, stream = null, wakeLock = null;
 
@@ -110,6 +152,7 @@ async function loop() {
     try {
       const img = capture();
       if (!img) { log("Image noire, nouvel essai..."); await sleep(1500); continue; }
+      savePhoto(img).catch(e => log("Sauvegarde photo impossible : " + e.message));
       const answer = await askAI(img);
       log(answer || "(réponse vide)");
       await sendTelegram(answer);
