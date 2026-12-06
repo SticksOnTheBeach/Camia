@@ -51,9 +51,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function capture() {
   const v = $("video"), c = $("canvas");
+  if (!v.videoWidth) return null;
   const w = 640, h = Math.round(w * v.videoHeight / v.videoWidth);
   c.width = w; c.height = h;
-  c.getContext("2d").drawImage(v, 0, 0, w, h);
+  const ctx = c.getContext("2d");
+  ctx.drawImage(v, 0, 0, w, h);
+  // Test image noire : on regarde la luminosité moyenne d'un échantillon de pixels
+  const d = ctx.getImageData(0, 0, w, h).data;
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 400) { sum += d[i] + d[i + 1] + d[i + 2]; n += 3; }
+  if (sum / n < 4) return null;
   return c.toDataURL("image/jpeg", 0.7);
 }
 
@@ -81,19 +88,28 @@ async function askAI(dataUrl) {
 }
 
 async function sendTelegram(text) {
-  const r = await fetch("https://api.telegram.org/bot" + $("tgToken").value.trim() + "/sendMessage", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: $("tgChat").value.trim(), text })
-  });
-  if (!r.ok) throw new Error("Telegram " + r.status);
+  text = (text || "").trim();
+  if (!text) throw new Error("réponse vide, rien à envoyer");
+  for (let i = 0; i < text.length; i += 4000) {
+    const r = await fetch("https://api.telegram.org/bot" + $("tgToken").value.trim() + "/sendMessage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: $("tgChat").value.trim(), text: text.slice(i, i + 4000) })
+    });
+    if (!r.ok) {
+      let d = ""; try { d = (await r.json()).description; } catch (e) {}
+      throw new Error("Telegram " + r.status + " : " + d);
+    }
+  }
 }
 
 async function loop() {
   while (running) {
     try {
-      const answer = await askAI(capture());
-      log(answer);
+      const img = capture();
+      if (!img) { log("Image noire, nouvel essai..."); await sleep(1500); continue; }
+      const answer = await askAI(img);
+      log(answer || "(réponse vide)");
       await sendTelegram(answer);
     } catch (e) {
       log("Erreur : " + e.message);
@@ -110,6 +126,8 @@ async function start() {
   } catch (e) { log("Caméra refusée : " + e.message); return; }
   $("video").srcObject = stream;
   await new Promise(r => $("video").onloadedmetadata = r);
+  try { await $("video").play(); } catch (e) {}
+  await sleep(1500);   // laisse la caméra régler l'exposition avant la 1re photo
   try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { log("Pense à désactiver la mise en veille auto de l'écran."); }
   running = true;
   $("btn").textContent = "Arrêter"; $("btn").classList.add("stop");
