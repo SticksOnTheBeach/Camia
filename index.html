@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camia iPhone</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 12px; background: #111; color: #eee; }
+  label { display: block; margin-top: 8px; font-size: 13px; color: #aaa; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
+  button { margin-top: 12px; padding: 12px 16px; font-size: 16px; border: 0; border-radius: 8px; background: #2d7ff9; color: #fff; }
+  button.stop { background: #c0392b; }
+  video { width: 100%; margin-top: 12px; border-radius: 8px; background: #000; }
+  #log { margin-top: 12px; font-size: 13px; white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }
+</style>
+</head>
+<body>
+<h3>Camia</h3>
+
+<label>Clé API Anthropic</label>
+<input id="anthropicKey" type="password" placeholder="sk-ant-...">
+<label>Modèle</label>
+<input id="model" value="claude-haiku-5-5">
+<label>Token du bot Telegram</label>
+<input id="tgToken" type="password" placeholder="123456:ABC...">
+<label>Chat ID Telegram</label>
+<input id="tgChat" placeholder="123456789">
+<label>Prompt</label>
+<textarea id="prompt" rows="3">Décris ce que tu vois en 2 phrases maximum, en français.</textarea>
+<label>Intervalle (secondes, 10 minimum conseillé)</label>
+<input id="interval" type="number" value="15" min="3">
+
+<button id="btn">Démarrer</button>
+<video id="video" playsinline muted autoplay></video>
+<canvas id="canvas" hidden></canvas>
+<div id="log"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fields = ["anthropicKey", "model", "tgToken", "tgChat", "prompt", "interval"];
+
+// Les clés restent dans le navigateur du téléphone (pas dans le code de la page)
+try { fields.forEach(f => { const v = localStorage.getItem("camia_" + f); if (v) $(f).value = v; }); } catch (e) {}
+
+let running = false, stream = null, wakeLock = null;
+
+function log(msg) {
+  $("log").textContent = new Date().toLocaleTimeString() + "  " + msg + "\n" + $("log").textContent;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function capture() {
+  const v = $("video"), c = $("canvas");
+  const w = 640, h = Math.round(w * v.videoHeight / v.videoWidth);
+  c.width = w; c.height = h;
+  c.getContext("2d").drawImage(v, 0, 0, w, h);
+  return c.toDataURL("image/jpeg", 0.7);
+}
+
+async function askAI(dataUrl) {
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": $("anthropicKey").value.trim(),
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({
+      model: $("model").value.trim(),
+      max_tokens: 300,
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: dataUrl.split(",")[1] } },
+        { type: "text", text: $("prompt").value }
+      ]}]
+    })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || ("API " + r.status));
+  return j.content.filter(b => b.type === "text").map(b => b.text).join("\n");
+}
+
+async function sendTelegram(text) {
+  const r = await fetch("https://api.telegram.org/bot" + $("tgToken").value.trim() + "/sendMessage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: $("tgChat").value.trim(), text })
+  });
+  if (!r.ok) throw new Error("Telegram " + r.status);
+}
+
+async function loop() {
+  while (running) {
+    try {
+      const answer = await askAI(capture());
+      log(answer);
+      await sendTelegram(answer);
+    } catch (e) {
+      log("Erreur : " + e.message);
+    }
+    const wait = Math.max(3, Number($("interval").value) || 15);
+    for (let i = 0; i < wait * 10 && running; i++) await sleep(100);
+  }
+}
+
+async function start() {
+  try { fields.forEach(f => localStorage.setItem("camia_" + f, $(f).value)); } catch (e) {}
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+  } catch (e) { log("Caméra refusée : " + e.message); return; }
+  $("video").srcObject = stream;
+  await new Promise(r => $("video").onloadedmetadata = r);
+  try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { log("Pense à désactiver la mise en veille auto de l'écran."); }
+  running = true;
+  $("btn").textContent = "Arrêter"; $("btn").classList.add("stop");
+  log("Démarré");
+  loop();
+}
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (wakeLock) wakeLock.release().catch(() => {});
+  $("btn").textContent = "Démarrer"; $("btn").classList.remove("stop");
+  log("Arrêté");
+}
+
+$("btn").onclick = () => running ? stop() : start();
+
+// iOS coupe le verrou d'écran si on change d'onglet : on le reprend au retour
+document.addEventListener("visibilitychange", async () => {
+  if (running && document.visibilityState === "visible") {
+    try { wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+  }
+});
+</script>
+</body>
+</html>
