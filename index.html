@@ -25,6 +25,11 @@
 <input id="tgToken" type="password" placeholder="123456:ABC...">
 <label>Chat ID Telegram</label>
 <input id="tgChat" placeholder="123456789">
+<label>Caméra</label>
+<select id="cam" style="width:100%;padding:8px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee">
+  <option value="environment">Arrière</option>
+  <option value="user">Avant (selfie)</option>
+</select>
 <label>Prompt</label>
 <textarea id="prompt" rows="3">Décris ce que tu vois en 2 phrases maximum, en français.</textarea>
 <label>Intervalle (secondes, 10 minimum conseillé)</label>
@@ -39,7 +44,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const fields = ["anthropicKey", "model", "tgToken", "tgChat", "prompt", "interval"];
+const fields = ["anthropicKey", "model", "cam", "tgToken", "tgChat", "prompt", "interval"];
 
 // Les clés restent dans le navigateur du téléphone (pas dans le code de la page)
 try { fields.forEach(f => { const v = localStorage.getItem("camia_" + f); if (v) $(f).value = v; }); } catch (e) {}
@@ -167,7 +172,7 @@ async function loop() {
 async function start() {
   try { fields.forEach(f => localStorage.setItem("camia_" + f, $(f).value)); } catch (e) {}
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: $("cam").value } }, audio: false });
   } catch (e) { log("Caméra refusée : " + e.message); return; }
   $("video").srcObject = stream;
   await new Promise(r => $("video").onloadedmetadata = r);
